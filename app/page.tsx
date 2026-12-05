@@ -1,163 +1,92 @@
-import { Fragment } from 'react';
-import { prisma } from '@/lib/db';
-import Link from 'next/link';
-import { cookies } from 'next/headers';
-import { isValidSession } from '@/lib/auth';
-import { formatDateTime, daysSinceBase } from '@/lib/format';
-import LogoutButton from './components/LogoutButton';
-import NotificationBell from './components/NotificationBell';
-import DarkModeToggle from './components/DarkModeToggle';
-import SearchBox from './components/SearchBox';
+import Link from "next/link";
+import { createClient } from "@/lib/supabase/server";
+import { CURRENT_SEMESTER, SCHEDULE_GROUP_ORDER } from "@/lib/semesterConfig";
+import HomeSearchBox from "./HomeSearchBox";
+import CommunityBoard from "./community/CommunityBoard";
+import RecentArchive from "./RecentArchive";
+import CourseRequestForm from "./CourseRequestForm";
 
-export const dynamic = 'force-dynamic';
+async function ScheduleBanner() {
+  const supabase = createClient();
+  const { data: courses } = await supabase.from("course_stats")
+    .select("id, name, professor, course_type, day_time, overview_count, exam_info_count")
+    .contains("semester_offered", [CURRENT_SEMESTER]).order("name", { ascending: true });
+  if (!courses?.length) return null;
+  const groups = new Map<string, any[]>();
+  for (const c of courses) {
+    const key = c.course_type || "기타";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(c);
+  }
+  const keys = [...SCHEDULE_GROUP_ORDER.filter(k => groups.has(k)), ...Array.from(groups.keys()).filter(k => !SCHEDULE_GROUP_ORDER.includes(k))];
+  return (
+    <aside className="schedule-panel">
+      <p className="eyebrow">이번 학기</p>
+      <h2>{CURRENT_SEMESTER}<br />정외 개설강의</h2>
+      <div className="schedule-groups">
+        {keys.map(key => (
+          <details key={key} open className="schedule-group">
+            <summary>{key}<span>{groups.get(key)!.length}</span></summary>
+            <ul>{groups.get(key)!.map(c => (
+              <li key={c.id}><Link href={`/course/${c.id}`}><strong>{c.name}</strong><span>{c.professor}{c.day_time ? ` · ${c.day_time}` : ""}</span></Link></li>
+            ))}</ul>
+          </details>
+        ))}
+      </div>
+    </aside>
+  );
+}
 
-export default async function Home() {
-  const [posts, popularPosts, categories, categoryCounts] = await Promise.all([
-    prisma.post.findMany({
-      where: { published: true },
-      orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { comments: true } } },
-    }),
-    prisma.post.findMany({
-      where: { published: true },
-      orderBy: { viewCount: 'desc' },
-      take: 3,
-    }),
-    prisma.category.findMany({ orderBy: { name: 'asc' } }),
-    prisma.post.groupBy({
-      by: ['category'],
-      where: { published: true },
-      _count: { category: true },
-    }),
-  ]);
-
-  // 홈 화면 방문 횟수 집계 (관리자 대시보드에서 사용)
-  await prisma.siteStat.upsert({
-    where: { id: 1 },
-    update: { homeViews: { increment: 1 } },
-    create: { id: 1, homeViews: 1 },
-  });
-
-  const countMap = new Map(categoryCounts.map((c) => [c.category, c._count.category]));
-
-  const sessionToken = cookies().get('admin_session')?.value;
-  const isAdmin = await isValidSession(sessionToken);
+export default async function HomePage({ searchParams }: { searchParams: { q?: string } }) {
+  const supabase = createClient();
+  const { count: overviewCount } = await supabase.from("overviews").select("*", { count: "exact", head: true });
+  const { count: examInfoCount } = await supabase.from("exam_infos").select("*", { count: "exact", head: true });
+  const q = searchParams.q?.trim() ?? "";
+  let query = supabase.from("course_stats").select("*").order("name", { ascending: true }).limit(100);
+  if (q) query = query.or(`name.ilike.%${q}%,professor.ilike.%${q}%`);
+  const { data: courses, error } = await query;
 
   return (
-    <main className="max-w-4xl mx-auto px-6 py-16">
-      <div className="flex items-center justify-between mb-8">
-        <h1 className="text-3xl font-bold">이산의 블로그</h1>
-        <div className="flex items-center gap-4">
-          <DarkModeToggle />
-          <Link href="/changelog" className="text-sm text-gray-400 hover:text-gray-700">
-            업데이트 기록
-          </Link>
-          {isAdmin ? (
-            <>
-              <NotificationBell />
-              <Link href="/admin/dashboard" className="text-sm text-gray-400 hover:text-gray-700">
-                관리자
-              </Link>
-              <Link href="/admin/write" className="text-sm text-gray-400 hover:text-gray-700">
-                글쓰기
-              </Link>
-              <LogoutButton />
-            </>
-          ) : (
-            <Link href="/admin" className="text-sm text-gray-400 hover:text-gray-700">
-              관리자
-            </Link>
-          )}
+    <div className="archive-home home-with-community">
+      <div className="home-main-column">
+        <div className="archive-top">
+          <section className="archive-intro" aria-labelledby="archive-title">
+            <div><p className="eyebrow">일치단결반 · 나침반이 함께 쓰는</p><h1 id="archive-title">강의평·족보 아카이브</h1></div>
+            <div className="archive-counts" aria-label="등록된 자료 수">
+              <div><span>강의평</span><strong>{overviewCount ?? 0}<small>개</small></strong></div>
+              <div><span>시험정보</span><strong>{examInfoCount ?? 0}<small>개</small></strong></div>
+            </div>
+          </section>
+          <HomeSearchBox defaultValue={q} />
         </div>
-      </div>
-
-      <div className="mb-10">
-        <SearchBox />
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-[160px_1fr] gap-6 md:gap-10">
-        <aside>
-          <h2 className="text-sm font-semibold text-gray-400 mb-3">카테고리</h2>
-          <ul className="space-y-2 text-sm">
-            <li>
-              <Link href="/" className="text-gray-700 hover:underline">
-                전체 ({posts.length})
-              </Link>
-            </li>
-            {categories
-              .filter((cat) => !cat.parentId)
-              .map((cat) => (
-                <Fragment key={cat.id}>
-                  <li>
-                    <Link
-                      href={`/category/${encodeURIComponent(cat.name)}`}
-                      className="text-gray-500 hover:text-gray-800 hover:underline"
-                    >
-                      {cat.name} ({countMap.get(cat.name) || 0})
-                    </Link>
-                  </li>
-                  {categories
-                    .filter((child) => child.parentId === cat.id)
-                    .map((child) => (
-                      <li key={child.id} className="ml-3">
-                        <Link
-                          href={`/category/${encodeURIComponent(child.name)}`}
-                          className="text-gray-400 hover:text-gray-700 hover:underline"
-                        >
-                          ↳ {child.name} ({countMap.get(child.name) || 0})
-                        </Link>
-                      </li>
-                    ))}
-                </Fragment>
-              ))}
-          </ul>
-        </aside>
-
-        <div>
-          {popularPosts.length > 0 && (
-            <div className="mb-14">
-              <h2 className="text-sm font-semibold text-gray-400 mb-3">인기 게시물</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {popularPosts.map((post, i) => (
-                  <Link
-                    key={post.id}
-                    href={`/posts/${post.id}`}
-                    className="border rounded-lg p-3 hover:border-gray-400 transition"
-                  >
-                    <span className="text-xs text-gray-400">#{i + 1}</span>
-                    <p className="text-sm font-medium mt-1 line-clamp-2">{post.title}</p>
-                    <p className="text-xs text-gray-400 mt-2">조회 {post.viewCount}</p>
-                  </Link>
-                ))}
+        <div className="archive-grid">
+          {!q && <ScheduleBanner />}
+          <section className="course-results" aria-label="강의 목록">
+            <div className="results-heading">
+              <h2>{q ? `“${q}” 검색 결과` : "강의 둘러보기"}</h2>
+              <div className="results-heading-actions">
+                {!q && <CourseRequestForm />}
+                <span>{courses?.length ?? 0}개 강의</span>
               </div>
             </div>
-          )}
-
-          <div className="space-y-8">
-            {posts.map((post) => (
-              <Link key={post.id} href={`/posts/${post.id}`} className="block group">
-                <p className="text-xs text-gray-400">{post.category}</p>
-                <h2 className="text-xl font-semibold group-hover:underline">
-                  {post.title}
-                </h2>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-500 mt-1">
-                  <span>{formatDateTime(post.createdAt)}</span>
-                  <span className="text-gray-400">({daysSinceBase(post.createdAt)}일)</span>
-                  <span>·</span>
-                  <span>조회 {post.viewCount}</span>
-                  <span>·</span>
-                  <span>좋아요 {post.likeCount}</span>
-                  <span>·</span>
-                  <span>댓글 {post._count.comments}</span>
-                </div>
-              </Link>
-            ))}
-            {posts.length === 0 && (
-              <p className="text-gray-500">아직 글이 없습니다. 관리자 페이지에서 첫 글을 써보세요.</p>
-            )}
-          </div>
+            {error && <p className="empty-state" role="alert">강의 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.</p>}
+            {!error && !courses?.length && <p className="empty-state">{q ? "검색어와 일치하는 강의를 찾지 못했어요. 다른 검색어를 입력해 주세요." : "아직 등록된 강의가 없어요."}</p>}
+            <div className="course-grid">
+              {courses?.map((c: any) => (
+                <Link key={c.id} href={`/course/${c.id}`} className="course-card">
+                  <div className="course-card-top"><span className="badge">{c.course_type || "정외 강의"}</span><span className={c.avg_rating ? "course-rating" : "course-unrated"}>{c.avg_rating ? `★ ${c.avg_rating}` : "평점 없음"}</span></div>
+                  <h3>{c.name}</h3><p className="course-professor">{c.professor}</p>
+                  <div className="course-card-bottom"><span>강의평 <b>{c.overview_count ?? 0}</b><i>·</i>시험정보 <b>{c.exam_info_count ?? 0}</b></span><span className="course-arrow" aria-hidden="true">↗</span></div>
+                </Link>
+              ))}
+            </div>
+          </section>
         </div>
       </div>
-    </main>
+      <div className="home-side-column">
+        <aside className="community-sidebar" aria-label="자유게시판"><CommunityBoard /></aside>
+        <aside className="recent-archive-sidebar" aria-label="최근 기록"><RecentArchive /></aside>
+      </div>
+    </div>
   );
 }
